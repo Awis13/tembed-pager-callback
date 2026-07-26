@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<meta name="robots" content="noindex, nofollow">
+<!-- The title never carries anything from the query string: a title is the one
+     piece of a page that ends up in a browser's history, in a screenshot and in
+     a shared tab, and the authorization code must be in none of them. -->
+<title>Link your pager</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #ffffff;
+    --fg: #16181d;
+    --muted: #5c626e;
+    --card: #f4f5f7;
+    --line: #dcdee3;
+    --accent: #1a7f45;
+    --accent-fg: #ffffff;
+    --bad: #a4302a;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #101216;
+      --fg: #eceef2;
+      --muted: #9aa1ad;
+      --card: #1a1d23;
+      --line: #2c3038;
+      --accent: #2ecc71;
+      --accent-fg: #0c1a11;
+      --bad: #ff8a80;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--fg);
+    font: 17px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    /* No horizontal scrolling on a narrow phone, whatever is in the box. */
+    overflow-x: hidden;
+    padding: 24px 18px 48px;
+  }
+  main { max-width: 34rem; margin: 0 auto; }
+  h1 { font-size: 1.45rem; line-height: 1.25; margin: 0 0 0.6rem; }
+  p { margin: 0 0 1rem; }
+  .muted { color: var(--muted); font-size: 0.94rem; }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    padding: 18px;
+    margin: 0 0 20px;
+  }
+  a.button {
+    display: block;
+    text-align: center;
+    text-decoration: none;
+    font-weight: 650;
+    font-size: 1.08rem;
+    background: var(--accent);
+    color: var(--accent-fg);
+    border-radius: 10px;
+    padding: 16px 18px;
+    margin: 4px 0 2px;
+  }
+  a.button:active { filter: brightness(0.92); }
+  .target {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.9rem;
+    color: var(--muted);
+    /* An address is short, but it must wrap rather than widen the page. */
+    overflow-wrap: anywhere;
+  }
+  .bad { color: var(--bad); }
+  ul { margin: 0.2rem 0 0; padding-left: 1.2rem; }
+  li { margin: 0.25rem 0; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Link your pager</h1>
+
+  <noscript>
+    <div class="card">
+      <p class="bad">This page needs JavaScript.</p>
+      <p class="muted">Spotify sends the authorization code in the address bar, and reading it
+      from there is the only thing this page does. Enable JavaScript and reload, or start the
+      pairing again from the device.</p>
+    </div>
+  </noscript>
+
+  <div class="card" id="ok" hidden>
+    <p>Your pager is waiting. Tap the button to hand it the code.</p>
+    <a class="button" id="handoff" href="#" rel="nofollow noopener">Send it to the pager</a>
+    <p class="target" id="target"></p>
+    <p class="muted">Your phone has to be on the same Wi-Fi as the pager. Nothing is sent
+    anywhere else, and this page keeps nothing.</p>
+  </div>
+
+  <div class="card" id="fail" hidden>
+    <p class="bad" id="failWhy"></p>
+    <p class="muted">Start the pairing again on the device and scan the new code.</p>
+  </div>
+
+  <p class="muted">This page is part of a personal project. It holds no secrets, sets no
+  cookies, loads nothing from anywhere, and cannot use the code it passes on.</p>
+</main>
+
+<script>
+/* ===== testable core: begin =====================================================
+   test.js reads this file, cuts out everything between this marker and the
+   matching "testable core: end" one, and runs it with no DOM at all. That is
+   the whole of the test harness -- there is no build step and no second copy of
+   these rules to drift from the shipped page. Keep both markers exactly as they
+   are, and keep everything that DECIDES anything inside them; the DOM half
+   below only renders what it is handed.
+   ============================================================================ */
+var CallbackCore = (function () {
+  "use strict";
+
+  // The `state` grammar, which is the device's. It is stated in full here
+  // because this page is the only other thing that reads one, and the two
+  // definitions have to agree byte for byte:
+  //
+  //   "1"  AAAAAAAA  PPPP  nnnnnnnnnnnnnnnn        29 characters, no separators
+  //    |      |        |          |
+  //    |      |        |          16 characters of the base64url alphabet
+  //    |      |        port, 4 uppercase hex digits
+  //    |      the four octets, 8 uppercase hex digits, first octet first
+  //    version
+  //
+  // Every character is in the URL unreserved set, so the state arrives here
+  // exactly as the device wrote it. UPPERCASE hex only, as the device emits:
+  // one canonical spelling is what makes the device's own comparison of the
+  // nonce a byte comparison.
+  var STATE_RE = /^1([0-9A-F]{8})([0-9A-F]{4})([A-Za-z0-9_-]{16})$/;
+
+  // RFC 1918 and nothing else.
+  //
+  // What this does and does not buy is worth being exact about, because it is
+  // easy to overclaim. It stops this page being pointed at a host on the public
+  // internet -- which is what would make a page on somebody else's domain a
+  // general-purpose redirector. It does NOT stop a crafted link naming a
+  // DIFFERENT private address: anyone who can get a visitor to open a URL of
+  // their choosing can make that visitor's tap issue one GET to an address on
+  // their own network. What limits that is the shape of the request rather than
+  // the address check: the scheme, the path and both parameter names are
+  // literals below, and the two values go through encodeURIComponent, so the
+  // request cannot be anything but this one.
+  //
+  // Loopback is deliberately not accepted -- the pager is a separate device,
+  // never this phone -- and neither is 169.254/16, which is what an interface
+  // with no lease gives itself.
+  function isPrivate(o) {
+    if (o[0] === 10) { return true; }
+    if (o[0] === 172 && o[1] >= 16 && o[1] <= 31) { return true; }
+    if (o[0] === 192 && o[1] === 168) { return true; }
+    return false;
+  }
+
+  // Free text that arrived over the network, on its way to a screen. Capped and
+  // stripped to printable ASCII; it is rendered with textContent, so this is
+  // about legibility rather than about markup.
+  function safeText(s) {
+    return String(s).slice(0, 60).replace(/[^\x20-\x7e]/g, "?");
+  }
+
+  // A `state` -> where the device is. Returns {ok, host, port, octets} or
+  // {ok:false, why}.
+  function parseTarget(state) {
+    var m = state ? STATE_RE.exec(state) : null;
+    if (!m) {
+      return { ok: false, why: "This link does not carry a pager address in a form this page recognises." };
+    }
+    var octets = [
+      parseInt(m[1].slice(0, 2), 16),
+      parseInt(m[1].slice(2, 4), 16),
+      parseInt(m[1].slice(4, 6), 16),
+      parseInt(m[1].slice(6, 8), 16)
+    ];
+    var port = parseInt(m[2], 16);
+    if (!isPrivate(octets)) {
+      return { ok: false, why: "That address is not on a home network, so this page will not link to it." };
+    }
+    if (!(port >= 1 && port <= 65535)) {
+      return { ok: false, why: "That address has no usable port on it." };
+    }
+    return { ok: true, octets: octets, port: port, host: octets.join(".") + ":" + port };
+  }
+
+  // Everything this page decides, from the three query values it may be given.
+  // Returns {ok:true, href, shown} or {ok:false, why}. `shown` is what the page
+  // is allowed to display: the address, and never the code.
+  function decide(code, state, error) {
+    // Spotify sends this instead of a code when the user says no, or when the
+    // request itself was rejected. Reported as what it is rather than as a
+    // missing code.
+    if (error) {
+      return { ok: false, why: "Spotify refused the request: " + safeText(error) };
+    }
+    if (!code || !state) {
+      return { ok: false, why: "This link is missing the code or the state, so there is nothing to pass on." };
+    }
+    var target = parseTarget(state);
+    if (!target.ok) { return target; }
+    // Built from the parsed pieces rather than from the raw query. The scheme,
+    // the path and both parameter names are literals here and are never read
+    // from anywhere; the two values are the only thing that varies and both go
+    // through encodeURIComponent, so a code containing '&', '#', '?' or '/'
+    // cannot add a parameter, cut the path short, or move the host.
+    return {
+      ok: true,
+      href: "http://" + target.host + "/callback?code=" + encodeURIComponent(code) +
+            "&state=" + encodeURIComponent(state),
+      shown: "http://" + target.host + "/callback"
+    };
+  }
+
+  return {
+    STATE_RE: STATE_RE,
+    isPrivate: isPrivate,
+    safeText: safeText,
+    parseTarget: parseTarget,
+    decide: decide
+  };
+}());
+/* ===== testable core: end ================================================== */
+
+(function () {
+  "use strict";
+
+  function show(id) {
+    document.getElementById(id).hidden = false;
+  }
+
+  var params;
+  try {
+    params = new URLSearchParams(window.location.search);
+  } catch (e) {
+    document.getElementById("failWhy").textContent = "This browser could not read the address bar.";
+    show("fail");
+    return;
+  }
+
+  var verdict = CallbackCore.decide(params.get("code"), params.get("state"), params.get("error"));
+  if (!verdict.ok) {
+    document.getElementById("failWhy").textContent = verdict.why;
+    show("fail");
+    return;
+  }
+
+  document.getElementById("handoff").href = verdict.href;
+  // The ADDRESS is shown, and never the code. Seeing where the tap goes is the
+  // whole of what a person needs to decide whether to make it.
+  document.getElementById("target").textContent = verdict.shown;
+  show("ok");
+
+  // A BUTTON, and not a redirect, and not a fetch. A phone browser blocks or
+  // silently drops an automatic navigation from https:// to http://, and a
+  // fetch() or an XHR to the device is mixed content and is refused outright.
+  // A top-level navigation the user taps is the one thing that is allowed.
+}());
+</script>
+</body>
+</html>
